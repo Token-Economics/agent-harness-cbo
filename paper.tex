@@ -1,0 +1,274 @@
+\PassOptionsToPackage{expansion=false,protrusion=false,tracking=false,kerning=false,spacing=false}{microtype}
+\documentclass[sigconf,screen,nonacm]{acmart}
+
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{graphicx}
+\usepackage{placeins}
+\let\Bbbk\relax
+\usepackage{amssymb}
+\usepackage{amsmath}
+\usepackage{enumitem}
+\usepackage{xurl}
+\usepackage{xcolor}
+
+\setlist{nosep}
+\setlist[itemize]{leftmargin=1.2em}
+\setlist[enumerate]{leftmargin=1.6em,labelsep=0.4em,itemindent=0pt}
+
+\hypersetup{colorlinks=true,linkcolor=blue,citecolor=blue,urlcolor=blue}
+
+\sloppy
+\setlength{\emergencystretch}{3.5em}
+\tolerance=2500
+\hbadness=10000
+\newcommand{\secref}[1]{Sec.~\ref{#1}}
+
+\AtBeginDocument{\microtypesetup{activate=false}}
+\AtBeginDocument{%
+  \setlength{\abovedisplayskip}{5pt plus 2pt minus 2pt}%
+  \setlength{\belowdisplayskip}{5pt plus 2pt minus 2pt}%
+}
+
+\title{The Agent Harness as a Cost-Based Optimizer}
+
+\author{Parag Paul}
+\email{parag@rigai.co}
+\affiliation{%
+  \institution{RigAi / Token Economics}
+  \city{Seattle}
+  \country{USA}
+}
+
+\author{Saurabh Sarkar}
+\email{sarkar@chicory.ai}
+\affiliation{%
+  \institution{Chicory AI / Token Economics}
+  \city{Seattle}
+  \country{USA}
+}
+
+\author{Avinash Anand}
+\email{avinash@rigai.co}
+\affiliation{%
+  \institution{RigAi / Token Economics}
+  \city{Chennai}
+  \country{India}
+}
+
+\renewcommand{\shortauthors}{Paul, Sarkar, and Anand}
+
+\acmConference[Working Paper]{Token Economics}{December 2026}{Seattle, USA}
+\acmYear{2026}
+\setcopyright{none}
+\acmISBN{}
+\acmDOI{}
+
+\input{generated/macros.tex}
+
+\begin{abstract}
+An agent harness that always runs the same prompt is a rule-based optimizer. Database systems gave that up in 1979. We treat each candidate action plan as a compile-time alternative with two estimates the harness can learn: token cost $\hat c$ and success probability $\hat p$. Execution history updates those estimates the way cardinality feedback updates a histogram: a Beta--Binomial on success, a log-cost mean on tokens, Thompson sampling to pick a plan. The objective is $R\hat p-\hat c$, not $\hat p/\hat c$. The ratio cheapens out. On a \NDraws{}-task synthetic catalog with \NPlans{} plans and \NTasks{} task types, a fixed ReAct template succeeds on \FixedSuccess{} of tasks at \FixedTps{} tokens per success. The feedback CBO reaches \CboSuccess{} success (\LiftSuccess{}\% relative) at \CboTps{} tokens per success. An oracle that sees the true $(p,c)$ gets \OracleSuccess{}. Maximizing $\hat p$ alone spends \MaxpTps{} tokens per success. Maximizing $\hat p/\hat c$ falls to \RatioSuccess{} success. This is a simulation, not a production trace. The claim is the mapping: plans are the join tree, tokens are the I/O cost, success is the thing a query optimizer got for free.
+\end{abstract}
+
+\keywords{agent harness, cost-based optimizer, cardinality feedback, tokens, Thompson sampling, q-error, ReAct}
+
+\begin{document}
+\raggedbottom
+\maketitle
+
+\section{Introduction}
+\label{sec:intro}
+
+A production agent is a loop: read the task, pick tools, call a model, write a patch or a ticket reply. Most harnesses encode that loop as a prompt. ReAct interleaves thought and action in one template~\cite{yao2023react}. Toolformer teaches the model to emit API calls~\cite{schick2023toolformer}. SWE-agent and AutoGen wrap the same idea in a thicker shell~\cite{yang2024sweagent,wu2023autogen}. Anthropic's guidance is still a recipe: start simple, add a tool, add a graph~\cite{anthropic2024agents}. The recipe does not change when the last thousand runs said that recipe fails on multi-hop lookup and wastes tokens on ``what is the status of ticket 12.''
+
+A query optimizer does not work that way. System~R enumerated access paths, costed each plan from stored statistics, and picked a minimum~\cite{selinger1979,chaudhuri1998,ioannidis1996}. When the statistics were wrong, LEO fed the realized cardinalities back into the histogram~\cite{stillger2001,markl2003}. SQL Server still does this as cardinality-estimation feedback~\cite{microsoft2022cefeedback}. The quality of those histograms is a $q$-error, not an $\ell_2$~\cite{moerkotte2009,leis2015}. Two of us spent a decade on that measurement: Q95-squared as a histogram-quality tuple~\cite{paul2019q95}, a one-pass regression on multiplicative error~\cite{paul2022qerror}, a dissertation on learning the statistics the optimizer actually uses~\cite{paul2023diss}, and a bias table for low-cardinality distinct-count estimates~\cite{konig2022patent}.
+
+The agent harness is the same object with two differences. The ``I/O cost'' is billed tokens~\cite{bergemann2025tokens,paul2026tokens}. The plan can fail. A SQL plan that the optimizer selects still returns the query's answer if the engine runs it; a ReAct trace can spend four thousand tokens and hand back the wrong file. So each candidate plan $\pi$ needs two estimates, not one:
+\[
+\hat c(\pi),\qquad \hat p(\pi),
+\]
+token cost and success probability, both learned from execution history.
+
+This paper writes that optimizer down, names the feedback rule, and runs it against a fixed prompt on a synthetic catalog. The catalog is not SWE-bench. It is the analog of a TPC generator: \NTasks{} task types, \NPlans{} named plans, known true $(p,c)$, lognormal cost noise. A fixed ReAct plan is the incumbent. The CBO Thompson-samples $\hat p$ and scores $R\hat p-\hat c$. After \NDraws{} tasks it is \LiftSuccess{}\% more successful than the fixed prompt and \SaveTps{}\% cheaper per success. The ratio $\hat p/\hat c$ is the wrong objective. It copies the database instinct to minimize cost and then selects Direct on tasks Direct cannot finish.
+
+A companion line of work treats the token as a unit of account~\cite{paul2026tokens}, as a language-specific tariff~\cite{paul2026language}, and as a peak-load menu~\cite{paul2026peak}. Here the unit is an input to a plan-costing formula. Deterministic agentic workflows over warehouse metadata~\cite{sarkar2025aiot,sridharan2025ontology} are what you run \emph{after} the optimizer has picked a plan. They are not a substitute for picking one.
+
+\section{The mapping}
+\label{sec:map}
+
+Table~\ref{tab:map} is the whole paper in one grid. A physical plan is a tool graph with a prompt. Cardinality is how often that graph works. I/O is tokens. The storage engine's ``it ran'' is the agent's ``the eval passed.'' Feedback is the same write: after execution, push the realized count back into the statistic.
+
+\begin{table}[t]
+\centering
+\caption{Query optimizer to agent harness.}
+\label{tab:map}
+\scriptsize
+\begin{tabular}{@{}ll@{}}
+\toprule
+Cost-based optimizer & Agent harness \\
+\midrule
+SQL query & User task \\
+Logical algebra & Tool graph (search, shell, retrieve, escalate) \\
+Physical plan $\pi$ & Prompt $+$ tool policy $+$ model tier \\
+Cardinality $\hat N$ & Success probability $\hat p$ \\
+I/O and CPU cost & Token cost $\hat c$ \\
+Selectivity histogram & Per-(task type, plan) Beta and log-cost mean \\
+$q$-error of $\hat N$~\cite{moerkotte2009} & $q$-error of $\hat c$, calibration of $\hat p$ \\
+LEO / CE feedback~\cite{stillger2001} & Execution history \\
+Rule-based optimizer (1970s) & Fixed ReAct / CoT prompt~\cite{yao2023react,wei2022cot} \\
+Timeout / killer & Token budget \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The mapping is not a metaphor we are proud of. It is a constraint. If the harness cannot name the candidate plans, it cannot cost them. If it cannot record success, it cannot update $\hat p$. Most published agents fail the first test: the ``plan'' is whatever the model emitted this turn, so there is no stable $\pi$ to attach a statistic to. SWE-agent's ACI is closer~\cite{yang2024sweagent}. A warehouse agent that decomposes lineage extraction into deterministic states is closer still~\cite{sarkar2025aiot}. We assume a catalog of named plans. Building that catalog is a separate paper. This one assumes it exists, the way System~R assumed a catalog of access paths.
+
+\section{Estimates and the objective}
+\label{sec:model}
+
+Task type $i\in\{1,\ldots,I\}$ arrives from a mix $w$. Plan $j\in\{1,\ldots,J\}$ applied to $i$ succeeds with probability $p_{ij}$ and burns tokens $C_{ij}$ with $\mathbb{E}[C_{ij}]=c_{ij}$. The harness does not see $p$ or $c$. After $n_{ij}$ runs it holds
+\[
+\hat p_{ij}=\frac{\alpha_{ij}}{\alpha_{ij}+\beta_{ij}},\qquad
+\hat c_{ij}=\exp\Bigl(\frac{1}{n_{ij}}\sum_{t\in T_{ij}}\log C^{(t)}\Bigr),
+\]
+with $\alpha_{ij}\leftarrow\alpha_{ij}+\mathbf{1}_{\mathrm{ok}}$, $\beta_{ij}\leftarrow\beta_{ij}+\mathbf{1}_{\mathrm{fail}}$, $\alpha=\beta=1$ at start. That is the LEO write for a Bernoulli outcome and a multiplicative cost~\cite{stillger2001}. Low-$n$ cells are biased. The bias-table idea in distinct-count estimation~\cite{konig2022patent} is the same problem at small cardinality; we do not invent a new correction here. Thompson sampling draws $\tilde p_{ij}\sim\mathrm{Beta}(\alpha_{ij},\beta_{ij})$ and acts on the draw~\cite{thompson1933,agrawal2012analysis}.
+
+The loop, once per task, is: classify the task type $i$; for each plan $j$, draw $\tilde p_{ij}$ and read $\hat c_{ij}$ (catalog median if $n_{ij}=0$); pick $j^{\star}=\arg\max_j(R\tilde p_{ij}-\hat c_{ij})$; run $j^{\star}$; write $\alpha,\beta,\log C$ from the outcome. That is LEO's ``compare estimate to actual, update the statistic''~\cite{stillger2001} with a Bernoulli actual instead of a row count.
+
+Three scores are on the table.
+\begin{align}
+s_{\mathrm{ratio}}&=\tilde p/\hat c, \label{eq:ratio}\\
+s_{\mathrm{maxp}}&=\tilde p, \label{eq:maxp}\\
+s_{U}&=R\tilde p-\hat c. \label{eq:U}
+\end{align}
+Equation~\eqref{eq:ratio} is the database reflex: expected successes per token. It selects cheap plans that fail. Equation~\eqref{eq:maxp} is the eval reflex: pick the plan that works, ignore the meter. Equation~\eqref{eq:U} is expected net value in token units, with $R$ the value of a success. At $R=\RSuccess{}$ a lookup is cheaper as Direct than as Escalate, and a code-fix is cheaper as Escalate than as ReAct. That $R$ is an assumption, not a measurement. A firm that prices a solved ticket in dollars and a token at the API list can substitute $R=v_{\mathrm{success}}/p_{\mathrm{token}}$. Peak-load and batch discounts change $p_{\mathrm{token}}$ by hour~\cite{paul2026peak}; they do not change the form of \eqref{eq:U}.
+
+$q$-error on cost is $\max(\hat c/c,\,c/\hat c)$~\cite{moerkotte2009,leis2015,paul2022qerror}. We report the median of that quantity on cells with at least three observations. Q95-squared would be the right tuple if we were comparing histogram builders~\cite{paul2019q95}. Here there is no histogram yet, only a scalar mean per cell. Learned selectivity models~\cite{dutt2019} are the next step, not this paper.
+
+Adaptive query processing reoptimizes mid-flight~\cite{deshpande2007}. Reflexion rewrites the prompt after a failure~\cite{shinn2023reflexion}. Those are run-time. We reoptimize the \emph{next} task. Mixing them is allowed. It is not required for the claim.
+
+\section{Catalog and experiment}
+\label{sec:exp}
+
+The catalog has \NPlans{} plans---Direct, Single-tool, ReAct, Retrieve-then-act, Escalate---and \NTasks{} task types. True $p$ and $c$ are in Tables~\ref{tab:p} and~\ref{tab:c}. ReAct is a reasonable default: it is never the worst plan and never the cheapest. That is what a fixed prompt is in production. Cost draws are lognormal around $c_{ij}$ with $\sigma=0.28$. Tasks are drawn from a fixed mix (lookup 22\%, extract 18\%, the rest 14--16\%). Seed \Seed{}. \NDraws{} tasks. The CBO sees only the outcome and the token count. It does not see Tables~\ref{tab:p} and~\ref{tab:c}.
+
+This is not a live SWE-agent run~\cite{yang2024sweagent}. It is a generator with known truth, the way a cardinality paper uses a known join size~\cite{leis2015}. If the mapping in Table~\ref{tab:map} is wrong, the generator is the wrong object. If the mapping is right, a generator is the place to see whether feedback beats a fixed plan before anyone burns a production budget.
+
+\begin{table}[t]
+\centering
+\caption{True success probability $p_{ij}$.}
+\label{tab:p}
+\scriptsize
+\input{generated/table_p.tex}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{True mean token cost $c_{ij}$.}
+\label{tab:c}
+\scriptsize
+\input{generated/table_c.tex}
+\end{table}
+
+Four policies. Fixed ReAct always uses column 3. Feedback CBO uses \eqref{eq:U} with Thompson draws. Two ablations use \eqref{eq:ratio} and \eqref{eq:maxp}. Oracle \eqref{eq:U} sees true $(p,c)$ and is an upper bound, not a method.
+
+\section{Results}
+\label{sec:results}
+
+Table~\ref{tab:results} is the headline. Fixed ReAct succeeds on \FixedSuccess{} of tasks and spends \FixedTps{} tokens per success. Feedback CBO on \eqref{eq:U} succeeds on \CboSuccess{} (\LiftSuccess{}\% relative) at \CboTps{} tokens per success (\SaveTps{}\% fewer). Oracle \eqref{eq:U} is \OracleSuccess{} at \OracleTps{}. Mean tokens per task are almost the same for fixed and CBO (\FixedTokens{} vs.\ \CboTokens{}). The win is mix, not a shorter ReAct: CBO spends Direct on lookup and Retrieve or Escalate on the hard types (Table~\ref{tab:mix}, second half of the run). ReAct's share under CBO is \ReactShare{}\%. Direct is \DirectShare{}\%, Escalate \EscShare{}\%.
+
+The ablations are the reason we do not ship $\hat p/\hat c$. The ratio policy falls to \RatioSuccess{} success. It has the best tokens-per-success number in the table because it refuses to pay for hard tasks. Max-$\hat p$ reaches \MaxpSuccess{} and spends \MaxpTps{} tokens per success. That is the eval-harness that always escalates. Equation~\eqref{eq:U} sits between them, which is the point of a cost-based optimizer.
+
+\begin{table}[t]
+\centering
+\caption{\NDraws{} tasks. Simulation, seed \Seed{}.}
+\label{tab:results}
+\small
+\input{generated/table_results.tex}
+\vspace{4pt}
+\begin{minipage}{\linewidth}
+\raggedright\footnotesize
+Notes. $R=\RSuccess{}$ token-equivalents per success. Tokens/success is total tokens divided by successful tasks.
+\end{minipage}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{CBO plan share by task, second half of the run.}
+\label{tab:mix}
+\scriptsize
+\input{generated/table_mix.tex}
+\end{table}
+
+Figure~\ref{fig:success} is the learning curve. The CBO starts at the prior and crosses the fixed prompt within a few hundred tasks. Figure~\ref{fig:tps} is tokens per success on the same window. Figure~\ref{fig:qerror} is median cost $q$-error on cells with at least three observations: \QerrEarly{} in the first 800 tasks, \QerrLate{} in the last 800. That is the LEO pattern: the statistic gets cheaper to trust. Figure~\ref{fig:mix} is the plan mix over time. ReAct does not disappear because it is dominated; it disappears because, on this catalog, some other named plan is better on every row once $\hat p$ and $\hat c$ have moved.
+
+A language tax still applies inside a plan~\cite{paul2026language}. Kannada tickets cost more tokens than English tickets for the same graph. The CBO does not see language in this generator. Folding $\kappa$ into $\hat c$ is a one-line change in the cost write. It is not in the numbers above.
+
+\section{What this is not}
+\label{sec:not}
+
+It is not a proof that production agents should replace their prompts with Thompson sampling tomorrow. The catalog was authored by us. A real harness has to \emph{name} the plans: ``ReAct with grep then apply\_patch,'' ``retrieve README then answer,'' ``escalate to the 70B.'' Until those names are stable, there is nothing to attach $\alpha_{ij}$ to.
+
+It is not learned cardinality in the Dutt et al.\ sense~\cite{dutt2019}. We store one Beta and one log-mean per cell. Cross-task shrinkage, a hierarchical prior, or a small regressor on task features is the Q-regression step~\cite{paul2022qerror} and we did not take it.
+
+It is not a claim that $R=\RSuccess{}$ is the right value of a solved ticket. Change $R$ and the mix in Table~\ref{tab:mix} moves. At $R\to0$ the policy collapses to min $\hat c$. At $R\to\infty$ it collapses to max $\hat p$. The interesting range is the one in which Direct wins lookup and Escalate wins code-fix. Firms that know $v_{\mathrm{success}}$ and $p_{\mathrm{token}}$ do not need our $R$.
+
+It does not beat a better fixed prompt than ReAct. If the incumbent were already the oracle mix, feedback would have nothing to learn. The comparison that matters in a company is the prompt they actually ship. Ours is ReAct because that is the published default~\cite{yao2023react,anthropic2024agents}.
+
+\section{Related work}
+\label{sec:rw}
+
+Cost-based optimization and its feedback loop are the parent literature~\cite{selinger1979,stillger2001,markl2003,deshpande2007,microsoft2022cefeedback}. Plan quality under bad cardinalities is $q$-error~\cite{moerkotte2009,leis2015}. Histogram quality as a tuple, and regression on the multiplicative-error curve, are the measurements we already published~\cite{paul2019q95,paul2022qerror,paul2023diss}. Low-cardinality bias correction is the small-sample version of the same write~\cite{konig2022patent}.
+
+Agent papers give us the plan shapes and almost none of the costing. ReAct, CoT, Toolformer, Reflexion, AutoGen, SWE-agent, Anthropic's harness note~\cite{yao2023react,wei2022cot,schick2023toolformer,shinn2023reflexion,wu2023autogen,yang2024sweagent,anthropic2024agents}. Deterministic warehouse workflows and a hybrid ontology for the same agents~\cite{sarkar2025aiot,sridharan2025ontology}. Token economics: the unit~\cite{bergemann2025tokens,paul2026tokens}, the language tariff~\cite{paul2026language}, the peak-load menu~\cite{paul2026peak}. Thompson sampling is the exploration rule~\cite{thompson1933,agrawal2012analysis}.
+
+We are not aware of a harness paper that stores $(\hat p,\hat c)$ per named plan and updates both from execution the way LEO updates $N$. That is the hole this draft sits in.
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+A fixed prompt is a rule-based optimizer with one plan. Give the harness a catalog, two estimates, and a LEO-style write from execution history, and it will beat that plan on success without a larger mean token bill. The objective has to be $R\hat p-\hat c$. Success-per-token cheapens out; success-only escalates everything. The simulation is a catalog with known truth. The next measurement is the same feedback on a named-plan log from a real harness. The statistic to watch is the $q$-error of $\hat c$ and the calibration of $\hat p$, not another prompt ablation.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig_success.pdf}
+\caption{Rolling success rate, window \Win{}. Feedback CBO is \eqref{eq:U}.}
+\label{fig:success}
+\Description{Line chart of success rate over tasks for fixed ReAct, feedback CBO, and oracle.}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig_tps.pdf}
+\caption{Rolling tokens per success, window \Win{}.}
+\label{fig:tps}
+\Description{Line chart of tokens per success over tasks.}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig_qerror.pdf}
+\caption{Median cost $q$-error on cells with at least three observations.}
+\label{fig:qerror}
+\Description{Line chart of median q-error of token-cost estimates, falling toward 1.}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig_mix.pdf}
+\caption{CBO plan mix over time. ReAct is the grey band; it shrinks as $\hat p$ and $\hat c$ move.}
+\label{fig:mix}
+\Description{Stacked bar chart of plan shares over the 4000-task run.}
+\end{figure}
+
+\appendix
+\section{Generator}
+\label{app:gen}
+
+Seed \Seed{}. \NDraws{} tasks. Task mix: lookup 0.22, extract 0.18, code-fix 0.16, multi-hop 0.16, tool-heavy 0.14, ambiguous 0.14. Cost $C_{ij}$ is lognormal with $\mathbb{E}[C_{ij}]=c_{ij}$ and $\sigma=0.28$. Priors $\alpha=\beta=1$. $R=\RSuccess{}$. Script: \texttt{experiments/simulate.py}. The CBO never reads Tables~\ref{tab:p} and~\ref{tab:c}; the oracle does. Figures use a \Win{}-task rolling window.
+
+\FloatBarrier
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{references}
+
+\end{document}

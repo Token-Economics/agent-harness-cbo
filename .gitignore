@@ -1,0 +1,15 @@
+*.aux
+*.bbl
+*.blg
+*.log
+*.out
+*.toc
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+paper.pdf
+comment.cut
+dist/
+__pycache__/
+*.pyc
+.venv/
